@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
-xcrun swiftc Word.swift Tests/main.swift -o "$d/test"
+xcrun swiftc Archive.swift Word.swift Tests/main.swift -o "$d/test"
 "$d/test" "$d/check.docx"
 unzip -t "$d/check.docx"
 unzip -p "$d/check.docx" word/document.xml > "$d/body.xml"

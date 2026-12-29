@@ -8,19 +8,25 @@ struct QingScanApp: App {
     var body: some Scene { WindowGroup { Workspace() } }
 }
 
-private struct Export: Identifiable {
+struct Export: Identifiable {
     let id = UUID()
-    let url: URL
+    let urls: [URL]
 }
-private struct Share: UIViewControllerRepresentable {
-    let url: URL
+struct Share: UIViewControllerRepresentable {
+    let urls: [URL]
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        UIActivityViewController(activityItems: urls, applicationActivities: nil)
     }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 private struct Workspace: View {
+    private let archive = Archive(root: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Scans", isDirectory: true))
+    @State private var catalog = Catalog()
+    @State private var loaded = false
+    @State private var current = UUID()
+    @State private var saved = false
+    @State private var history = false
     @State private var pages: [SheetPage] = []
     @State private var selected = 0
     @State private var editing = false
@@ -49,11 +55,14 @@ private struct Workspace: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    if !pages.isEmpty { Button("清空", role: .destructive) { confirmClear = true } }
+                    if !typing {
+                        Button { if persist() { history = true } } label: { Label("历史记录", systemImage: "clock.arrow.circlepath") }
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     if typing { Button("完成") { typing = false } }
                     else if !pages.isEmpty {
+                        Button("新建") { if persist() { reset() } }
                         Menu {
                             Button("Word · 可编辑文字", systemImage: "doc.text") { export("docx") }
                             Button("PDF · 扫描原图", systemImage: "doc.richtext") { export("pdf") }
@@ -65,14 +74,36 @@ private struct Workspace: View {
                     }
                 }
             }
-            .confirmationDialog("清空后无法恢复，请先保存需要的文件。", isPresented: $confirmClear, titleVisibility: .visible) {
-                Button("清空全部页面", role: .destructive) {
-                    typing = false
-                    selected = 0
-                    pages.removeAll()
-                    editing = false
+            .confirmationDialog("确定删除本页？删除最后一页也会删除本机的这份扫描件。", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("删除本页", role: .destructive) {
+                    if pages.count == 1 {
+                        do {
+                            try archive.update(&catalog) { c in c.records.removeAll { $0.id == current } }
+                            reset()
+                        } catch { message = error.localizedDescription }
+                    } else if pages.indices.contains(selected) {
+                        let old = selected
+                        selected = min(old, pages.count-2)
+                        pages.remove(at: old)
+                        _ = persist()
+                    }
                 }
             }
+        }
+        .onAppear { if !loaded { _ = initialize() } }
+        .onChange(of: phase) { _, value in if value != .active && !saved && !history { _ = persist() } }
+        .fullScreenCover(isPresented: $history, onDismiss: {
+            if let r = catalog.records.first(where: { $0.id == current }) { title = r.name }
+            else { reset() }
+        }) {
+            History(catalog: $catalog, archive: archive) { record, items in
+                current = record.id
+                title = record.name
+                pages = items
+                selected = 0
+                editing = false
+                saved = true
+            }.tint(green)
         }
         .tint(green)
         .disabled(!progress.isEmpty)
@@ -99,12 +130,30 @@ private struct Workspace: View {
             Task { await ingest(items.count) { i in try? await items[i].loadTransferable(type: Data.self) } }
         }
         .sheet(item: $output) { item in
-            Share(url: item.url).presentationDetents([.medium, .large])
+            Share(urls: item.urls).presentationDetents([.medium, .large])
         }
         .alert("清页", isPresented: Binding(get: { !message.isEmpty }, set: { if !$0 { message = "" } })) {
             Button("知道了") { message = "" }
         } message: { Text(message) }
     }
+    private func initialize() -> Bool {
+        do { catalog = try archive.read(); loaded = true; return true }
+        catch { message = "无法读取历史记录，已停止写入以保护原文件。" + error.localizedDescription; return false }
+    }
+    private func reset() {
+        pages = []; selected = 0; current = UUID(); editing = false; saved = false
+        title = "扫描件-" + Date.now.ISO8601Format(Date.ISO8601FormatStyle().year().month().day())
+    }
+    private func persist() -> Bool {
+        guard loaded || initialize() else { return false }
+        guard !pages.isEmpty else { return true }
+        if saved { return true }
+        do {
+            try archive.save(&catalog, id: current, title: title, pages: pages)
+            saved = true; return true
+        } catch { message = "未能保存，请检查可用空间，或先导出文件。" + error.localizedDescription; return false }
+    }
+    private func changed() { saved = false; _ = persist() }
     private var welcome: some View {
         VStack(spacing: 18) {
             Spacer()
@@ -118,7 +167,10 @@ private struct Workspace: View {
             Text("扫描纸张，提取文字").font(.title2.bold())
             Text("支持多页扫描和中英文识别\n校对后可导出 Word 或 PDF").multilineTextAlignment(.center).foregroundStyle(.secondary)
             Spacer()
-            Label("本机处理 · 退出前请导出保存", systemImage: "lock").font(.footnote).foregroundStyle(.secondary)
+            Button { if persist() { history = true } } label: {
+                Label("历史记录 · " + String(catalog.records.count) + " 份", systemImage: "folder")
+            }.buttonStyle(.bordered)
+            Label("本机处理 · 自动保存到清页", systemImage: "lock").font(.footnote).foregroundStyle(.secondary)
         }
     }
     private var actions: some View {
@@ -140,14 +192,14 @@ private struct Workspace: View {
     @ViewBuilder private var editor: some View {
         if pages.indices.contains(selected) {
             let page = pages[selected]
-            TextField("文件名称", text: $title).focused($typing).submitLabel(.done).font(.headline)
+            TextField("文件名称", text: Binding(get: { title }, set: { title = $0; changed() })).focused($typing).submitLabel(.done).font(.headline)
             Picker("查看方式", selection: $editing) {
                 Text("原图").tag(false)
                 Text("识别文字").tag(true)
             }.pickerStyle(.segmented)
             if editing {
                 TextEditor(text: Binding(get: { pages.first { $0.id == page.id }?.text ?? "" }, set: { text in
-                    if let i = pages.firstIndex(where: { $0.id == page.id }) { pages[i].text = text }
+                    if let i = pages.firstIndex(where: { $0.id == page.id }) { pages[i].text = text; changed() }
                 })).id(page.id).focused($typing).padding(6).background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 12))
             } else {
                 GeometryReader { g in
@@ -171,19 +223,18 @@ private struct Workspace: View {
                         Button("前移一页") { move(-1) }.disabled(selected == 0)
                         Button("后移一页") { move(1) }.disabled(selected+1 == pages.count)
                         Button("删除本页", role: .destructive) {
-                            let old = selected
-                            selected = max(0, min(old, pages.count-2))
-                            pages.remove(at: old)
+                            confirmClear = true
                         }
                     } label: { Image(systemName: "ellipsis.circle").padding(8).accessibilityLabel("页面操作") }
                 }.labelStyle(.iconOnly)
-                Text("右上角分享并保存 · 退出后草稿可能丢失").font(.caption).foregroundStyle(.secondary)
+                Text(saved ? "已保存到本机 · 左上角查看历史记录" : "尚未保存，请重试或先导出").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
     private func move(_ delta: Int) {
         pages.swapAt(selected, selected+delta)
         selected += delta
+        changed()
     }
     @MainActor private func ingest(_ count: Int, load: (Int) async -> Data?) async {
         var skipped = 0
@@ -194,7 +245,7 @@ private struct Workspace: View {
             let page = await Task.detached(priority: .userInitiated) {
                 autoreleasepool { Processing.read(data) }
             }.value
-            if let page { pages.append(page) } else { skipped += 1 }
+            if let page { pages.append(page); changed() } else { skipped += 1 }
         }
         if pages.count > first { selected = first; editing = false }
         progress = ""
@@ -207,10 +258,11 @@ private struct Workspace: View {
             message = "第 \(blank+1) 页没有文字，请补录、删除空页，或选择 PDF 保留原图。"
             return
         }
-        let name = title.components(separatedBy: CharacterSet(charactersIn: "/:\\").union(.controlCharacters)).joined(separator: "-").trimmingCharacters(in: .whitespacesAndNewlines)
+        var used = Set<String>()
+        let name = Archive.uniqueName(title, used: &used)
         let snapshot = pages
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let url = dir.appendingPathComponent(name.isEmpty ? "扫描件" : String(name.prefix(48))).appendingPathExtension(ext)
+        let url = dir.appendingPathComponent(name).appendingPathExtension(ext)
         progress = "正在生成文件"
         Task {
             defer { progress = "" }
@@ -224,7 +276,7 @@ private struct Workspace: View {
                     default: try lines.joined(separator: "\n\n").write(to: url, atomically: true, encoding: .utf8)
                     }
                 }.value
-                output = Export(url: url)
+                output = Export(urls: [url])
             } catch { message = "导出失败：" + error.localizedDescription }
         }
     }

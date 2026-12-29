@@ -3,12 +3,6 @@ import VisionKit
 import Vision
 import ImageIO
 
-struct SheetPage: Identifiable {
-    let id = UUID()
-    let jpeg: Data
-    var text: String
-    var failed: Bool
-}
 
 enum Processing {
     static func read(_ data: Data) -> SheetPage? {
