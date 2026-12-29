@@ -184,20 +184,18 @@ enum Document {
             .cropped(to: rect)
             .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0.0])
             .applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x:0.74,y:0.74,z:0.74,w:1)])
-        return fine.applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey:image]).cropped(to:rect)
+        let result = fine.applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey:image]).cropped(to:rect)
+        return result.extent.isEmpty ? image : result
     }
 
     static func sharpenText(_ image: CIImage) -> CIImage {
         let rect = image.extent
-        let edges = image.clampedToExtent()
-            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0.0])
-            .applyingFilter("CIEdges", parameters: [kCIInputIntensityKey: 2.8])
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 0.8])
-            .cropped(to:rect)
-        let sharp = image.clampedToExtent()
-            .applyingFilter("CIUnsharpMask", parameters: [kCIInputRadiusKey: 1.35, kCIInputIntensityKey: 0.85])
-            .cropped(to:rect)
-        return sharp.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey:image, kCIInputMaskImageKey:edges]).cropped(to:rect)
+        // Local high-pass boost: flat areas have zero detail to add back.
+        let detail = image.clampedToExtent()
+            .applyingFilter("CIUnsharpMask", parameters: [kCIInputRadiusKey: 1.35, kCIInputIntensityKey: 0.65])
+            .cropped(to: rect)
+        let result = detail.applyingFilter("CISharpenLuminance", parameters: [kCIInputSharpnessKey: 0.38]).cropped(to: rect)
+        return result.extent.isEmpty ? image : result
     }
 
     static func enhance(_ image: CIImage) -> CIImage {
@@ -221,6 +219,7 @@ enum Document {
     static func render(_ source: CGImage, detectPaper: Bool) -> CGImage? {
         let page = detectPaper ? flatten(source) : CIImage(cgImage: source)
         let result = enhance(dewarp(straighten(page)))
+        guard !result.extent.isEmpty else { return nil }
         return context.createCGImage(result, from: result.extent.integral, format: .RGBA8, colorSpace: rgb)
     }
 }

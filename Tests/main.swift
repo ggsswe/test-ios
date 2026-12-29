@@ -70,6 +70,7 @@ let original = CIImage(bitmapData: Data(rgba), bytesPerRow: width*4, size: CGSiz
 let software = CIContext(options: [.useSoftwareRenderer: true, .workingColorSpace: Document.rgb])
 func renderPixels(_ image: CIImage) -> [UInt8] {
     let rect = image.extent.integral
+    precondition(!rect.isEmpty, "Empty Core Image extent")
     var data = [UInt8](repeating: 0, count: Int(rect.width * rect.height) * 4)
     software.render(image, toBitmap: &data, rowBytes: Int(rect.width)*4, bounds: rect, format: .RGBA8, colorSpace: Document.rgb)
     return data
