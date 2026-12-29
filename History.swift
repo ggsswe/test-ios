@@ -123,7 +123,7 @@ struct History: View {
             moveMenu(ids).disabled(ids.isEmpty)
             Spacer()
             Menu {
-                Button("PDF 原图") { share("pdf") }
+                Button("PDF 当前图像") { share("pdf") }
                 Button("Word 文字") { share("docx") }
                 Button("TXT 文本") { share("txt") }
             } label: { Text("分享 (\(ids.count))") }.disabled(ids.isEmpty)

@@ -65,7 +65,7 @@ private struct Workspace: View {
                         Button("新建") { if persist() { reset() } }
                         Menu {
                             Button("Word · 可编辑文字", systemImage: "doc.text") { export("docx") }
-                            Button("PDF · 扫描原图", systemImage: "doc.richtext") { export("pdf") }
+                            Button("PDF · 当前图像", systemImage: "doc.richtext") { export("pdf") }
                             Button("纯文本 · TXT", systemImage: "text.alignleft") { export("txt") }
                             Button("复制全部文字", systemImage: "doc.on.doc") {
                                 UIPasteboard.general.string = pages.map(\.text).joined(separator: "\n\n")
@@ -118,7 +118,7 @@ private struct Workspace: View {
                 camera = false
                 if let error { message = error.localizedDescription }
                 if let scan {
-                    Task { await ingest(scan.pageCount) { i in
+                    Task { await ingest(scan.pageCount, detectPaper: false) { i in
                         autoreleasepool { scan.imageOfPage(at: i).jpegData(compressionQuality: 0.96) }
                     } }
                 }
@@ -127,7 +127,7 @@ private struct Workspace: View {
         .onChange(of: photos) { _, items in
             guard !items.isEmpty else { return }
             photos = []
-            Task { await ingest(items.count) { i in try? await items[i].loadTransferable(type: Data.self) } }
+            Task { await ingest(items.count, detectPaper: true) { i in try? await items[i].loadTransferable(type: Data.self) } }
         }
         .sheet(item: $output) { item in
             Share(urls: item.urls).presentationDetents([.medium, .large])
@@ -194,7 +194,7 @@ private struct Workspace: View {
             let page = pages[selected]
             TextField("文件名称", text: Binding(get: { title }, set: { title = $0; changed() })).focused($typing).submitLabel(.done).font(.headline)
             Picker("查看方式", selection: $editing) {
-                Text("原图").tag(false)
+                Text("扫描图像").tag(false)
                 Text("识别文字").tag(true)
             }.pickerStyle(.segmented)
             if editing {
@@ -202,9 +202,22 @@ private struct Workspace: View {
                     if let i = pages.firstIndex(where: { $0.id == page.id }) { pages[i].text = text; changed() }
                 })).id(page.id).focused($typing).padding(6).background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 12))
             } else {
+                if page.enhanced != nil {
+                    Picker("本页预览与 PDF 效果", selection: Binding(get: { page.showOriginal }, set: { original in
+                        if let i = pages.firstIndex(where: { $0.id == page.id }) {
+                            pages[i].showOriginal = original
+                            changed()
+                        }
+                    })) {
+                        Text("原图").tag(true)
+                        Text("自动矫正 · 彩色增强").tag(false)
+                    }.pickerStyle(.segmented)
+                } else {
+                    Button("自动矫正与增强本页", systemImage: "wand.and.stars") { enhancePage(page) }
+                }
                 GeometryReader { g in
                     ScrollView {
-                        Image(uiImage: UIImage(data: page.jpeg) ?? UIImage()).resizable().scaledToFit()
+                        Image(uiImage: UIImage(data: page.displayJPEG) ?? UIImage()).resizable().scaledToFit()
                             .frame(width: g.size.width).frame(minHeight: g.size.height)
                     }
                 }
@@ -231,19 +244,36 @@ private struct Workspace: View {
             }
         }
     }
+    @MainActor private func enhancePage(_ page: SheetPage) {
+        progress = "正在增强扫描件"
+        Task {
+            defer { progress = "" }
+            let result = await Task.detached(priority: .userInitiated) { () -> Data? in
+                guard let image = UIImage(data: page.jpeg)?.cgImage,
+                      let clean = Document.render(image, detectPaper: false) else { return nil }
+                return UIImage(cgImage: clean).jpegData(compressionQuality: 0.95)
+            }.value
+            guard let result, let i = pages.firstIndex(where: { $0.id == page.id }) else {
+                message = "未能增强，已保留原图。"; return
+            }
+            pages[i].enhanced = result
+            pages[i].showOriginal = false
+            changed()
+        }
+    }
     private func move(_ delta: Int) {
         pages.swapAt(selected, selected+delta)
         selected += delta
         changed()
     }
-    @MainActor private func ingest(_ count: Int, load: (Int) async -> Data?) async {
+    @MainActor private func ingest(_ count: Int, detectPaper: Bool, load: (Int) async -> Data?) async {
         var skipped = 0
         let first = pages.count
         for i in 0..<count {
-            progress = "正在识别 \(i+1) / \(count)"
+            progress = "正在矫正和识别 \(i+1) / \(count)"
             guard let data = await load(i) else { skipped += 1; continue }
             let page = await Task.detached(priority: .userInitiated) {
-                autoreleasepool { Processing.read(data) }
+                autoreleasepool { Processing.read(data, detectPaper: detectPaper) }
             }.value
             if let page { pages.append(page); changed() } else { skipped += 1 }
         }
@@ -255,7 +285,7 @@ private struct Workspace: View {
         if ext != "pdf", let blank = missing.first {
             selected = blank
             editing = true
-            message = "第 \(blank+1) 页没有文字，请补录、删除空页，或选择 PDF 保留原图。"
+            message = "第 \(blank+1) 页没有文字，请补录、删除空页，或选择 PDF 保留图像。"
             return
         }
         var used = Set<String>()

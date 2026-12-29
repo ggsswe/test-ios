@@ -1,0 +1,109 @@
+import Foundation
+import CoreImage
+import Vision
+
+enum Document {
+    static let rgb = CGColorSpace(name: CGColorSpace.sRGB)!
+    static let context = CIContext(options: [.workingColorSpace: rgb, .cacheIntermediates: false])
+
+    // Vision and Core Image both use bottom-left coordinates on upright images.
+    static func flatten(_ source: CGImage) -> CIImage {
+        let image = CIImage(cgImage: source)
+        let request = VNDetectDocumentSegmentationRequest()
+        do { try VNImageRequestHandler(cgImage: source, options: [:]).perform([request]) }
+        catch { return image }
+        guard let r = request.results?.first, r.confidence >= 0.75 else { return image }
+        let corners = [r.topLeft, r.topRight, r.bottomRight, r.bottomLeft]
+        var twiceArea: CGFloat = 0
+        for i in 0..<4 {
+            let p = corners[i], q = corners[(i+1)%4]
+            twiceArea += p.x*q.y - q.x*p.y
+        }
+        guard abs(twiceArea) > 0.64, r.boundingBox.width > 0.45, r.boundingBox.height > 0.45 else { return image }
+        func point(_ p: CGPoint) -> CIVector {
+            CIVector(x: p.x * image.extent.width, y: p.y * image.extent.height)
+        }
+        let corrected = image.applyingFilter("CIPerspectiveCorrection", parameters: [
+            "inputTopLeft": point(r.topLeft), "inputTopRight": point(r.topRight),
+            "inputBottomLeft": point(r.bottomLeft), "inputBottomRight": point(r.bottomRight)
+        ])
+        let rect = corrected.extent
+        guard rect.width > 100, rect.height > 100, max(rect.width, rect.height) < 4500 else { return image }
+        return corrected.transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
+    }
+
+    // Maximize alignment of horizontal stroke edges in a small preview.
+    // Ignore the outer margin and reject weak peaks / nearly empty sheets.
+    static func tilt(_ pixels: [UInt8], _ w: Int, _ h: Int) -> Double {
+        guard min(w,h) >= 120 else { return 0 }
+        var edges = [(Int, Int)]()
+        for y in stride(from: h/12, to: h-h/12, by: 1) {
+            for x in stride(from: w/12, to: w-w/12, by: 2) {
+                let i = (y*w+x)*4+1
+                if Int(pixels[i])-Int(pixels[i+4*w]) > 35 { edges.append((x,y)) }
+            }
+        }
+        guard edges.count > w/2 else { return 0 }
+        func score(_ degrees: Double) -> Double {
+            let slope = tan(degrees * .pi / 180)
+            var bins = [Int](repeating: 0, count: h + w)
+            let step = max(1, edges.count / 24000)
+            for i in stride(from: 0, to: edges.count, by: step) {
+                let (x,y) = edges[i]
+                let row = y + w/2 - Int((Double(x-w/2)*slope).rounded())
+                bins[row] += 1
+            }
+            return bins.reduce(0.0) { $0 + Double($1 * $1) }
+        }
+        let baseline = score(0)
+        var best = baseline, angle = 0.0
+        for n in -24...24 {
+            let a = Double(n)/4, s = score(a)
+            if s > best { best = s; angle = a }
+        }
+        let coarse = angle
+        for n in -4...4 {
+            let a = coarse + Double(n)/20, s = score(a)
+            if s > best { best = s; angle = a }
+        }
+        return best > baseline * 1.08 && abs(angle) >= 0.2 && abs(angle) < 6 ? angle : 0
+    }
+
+    static func straighten(_ image: CIImage) -> CIImage {
+        let scale = min(1, 800 / max(image.extent.width, image.extent.height))
+        let small = image.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, "inputAspectRatio": 1])
+        let w = Int(small.extent.width), h = Int(small.extent.height)
+        guard min(w,h) >= 120 else { return image }
+        var pixels = [UInt8](repeating: 0, count: w*h*4)
+        context.render(small, toBitmap: &pixels, rowBytes: w*4, bounds: CGRect(x: 0,y: 0,width: w,height: h), format: .RGBA8, colorSpace: rgb)
+        let degrees = tilt(pixels,w,h)
+        guard degrees != 0 else { return image }
+        let rotated = image.transformed(by: CGAffineTransform(rotationAngle: CGFloat(-degrees * .pi / 180)))
+        return rotated.composited(over: CIImage(color: CIColor.white)).cropped(to: rotated.extent.integral)
+    }
+
+    static func enhance(_ image: CIImage) -> CIImage {
+        // Estimate local paper color at low resolution. A maximum filter
+        // closes narrow ink strokes before smoothing the illumination field.
+        let rect = image.extent
+        let scale = min(1, 480 / max(rect.width,rect.height))
+        let reduced = image.clampedToExtent().transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let paper = reduced.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: 5.0])
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 8.0])
+            .transformed(by: CGAffineTransform(scaleX: 1/scale, y: 1/scale))
+            .cropped(to: rect)
+            .applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x: 0.55,y: 0.55,z: 0.55,w: 1)])
+        // Divide blend = background / foreground. Keep chroma for red seals.
+        return paper.applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey: image])
+            .applyingFilter("CIColorControls", parameters: [kCIInputContrastKey: 1.32, kCIInputBrightnessKey: -0.09, kCIInputSaturationKey: 1.06])
+            .clampedToExtent()
+            .applyingFilter("CISharpenLuminance", parameters: [kCIInputSharpnessKey: 0.42])
+            .cropped(to: rect)
+    }
+
+    static func render(_ source: CGImage, detectPaper: Bool) -> CGImage? {
+        let page = detectPaper ? flatten(source) : CIImage(cgImage: source)
+        let result = enhance(straighten(page))
+        return context.createCGImage(result, from: result.extent.integral, format: .RGBA8, colorSpace: rgb)
+    }
+}

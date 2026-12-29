@@ -1,7 +1,7 @@
 name: QingScan iPhone
 on:
   push:
-    branches: [main]
+    branches: [main, feature/document-enhancement]
   workflow_dispatch:
 permissions:
   contents: read

@@ -31,3 +31,55 @@ let after = try store.read()
 let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
 precondition(after.records.count == 1 && after.records[0].folder.isEmpty && files.count == 2)
 print("Archive OK")
+var legacy = try store.load(after.records[0])
+precondition(legacy[0].displayJPEG == Data([5]))
+legacy[0].enhanced = Data([9])
+legacy[0].showOriginal = false
+try store.save(&catalog, id: b, title: "增强测试", pages: legacy)
+let reopened = try store.load(store.read().records[0])
+precondition(reopened[0].displayJPEG == Data([9]) && reopened[0].jpeg == Data([5]))
+legacy[0].showOriginal = true
+try store.save(&catalog, id: b, title: "增强测试", pages: legacy)
+let reverted = try store.load(store.read().records[0])
+precondition(reverted[0].displayJPEG == Data([5]) && reverted[0].enhanced == Data([9]))
+try store.update(&catalog) { $0.records.removeAll() }
+let remaining = try FileManager.default.contentsOfDirectory(atPath: root.path)
+precondition(remaining == ["catalog.json"])
+
+import CoreImage
+let width = 600, height = 800
+var rgba = [UInt8](repeating: 255, count: width * height * 4)
+precondition(Document.tilt(rgba, width, height) == 0)
+for y in 0..<height {
+    for x in 0..<width {
+        let i = 4 * (y * width + x)
+        let paper = UInt8(170 + x / 10)
+        let row = y - Int((Double(x-300) * tan(3.0 * Double.pi / 180)).rounded())
+        let ink = row > 140 && row < 735 && row % 32 < 4 && x > 60 && x < 540 && x % 14 < 10
+        let red = (96...100).contains(y)
+        rgba[i] = red ? 175 : (ink ? 50 : paper)
+        rgba[i+1] = red ? 25 : (ink ? 50 : paper)
+        rgba[i+2] = rgba[i+1]
+    }
+}
+let angle = Document.tilt(rgba,width,height)
+print("Estimated angle", angle)
+precondition(abs(angle - 3) < 0.25)
+let original = CIImage(bitmapData: Data(rgba), bytesPerRow: width*4, size: CGSize(width: width,height: height), format: .RGBA8, colorSpace: Document.rgb)
+let software = CIContext(options: [.useSoftwareRenderer: true, .workingColorSpace: Document.rgb])
+func renderPixels(_ image: CIImage) -> [UInt8] {
+    let rect = image.extent.integral
+    var data = [UInt8](repeating: 0, count: Int(rect.width * rect.height) * 4)
+    software.render(image, toBitmap: &data, rowBytes: Int(rect.width)*4, bounds: rect, format: .RGBA8, colorSpace: Document.rgb)
+    return data
+}
+let clean = renderPixels(Document.enhance(original))
+let red = (98*width+300)*4, ink = (321*width+300)*4
+print("Paper, red, green, ink:", clean[200], clean[red], clean[red+1], clean[ink])
+precondition(clean[200] > 245 && clean[red] > 155 && clean[red+1] < 80 && clean[ink] < 70)
+let straight = Document.straighten(original)
+let size = straight.extent.integral
+let error = Document.tilt(renderPixels(straight), Int(size.width), Int(size.height))
+print("Residual tilt",error)
+precondition(abs(error) < 0.3)
+print("Document OK")
