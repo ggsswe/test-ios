@@ -6,6 +6,8 @@ struct SheetPage: Identifiable {
     var text: String
     var failed: Bool
     var enhanced: Data? = nil
+    var detectPaper: Bool? = nil
+    var screen: Bool? = nil
     var showOriginal = false
     var displayJPEG: Data { showOriginal ? jpeg : (enhanced ?? jpeg) }
 }
@@ -14,6 +16,8 @@ struct PageInfo: Codable {
     let id: UUID
     let text: String
     let failed: Bool
+    var detectPaper: Bool? = nil
+    var screen: Bool? = nil
     var showOriginal: Bool? = nil // nil for legacy pages without a processed copy
 }
 struct Record: Codable, Identifiable {
@@ -55,7 +59,7 @@ struct Archive {
             SheetPage(id: $0.id, jpeg: try Data(contentsOf: image($0.id), options: .mappedIfSafe),
                       text: $0.text, failed: $0.failed,
                       enhanced: $0.showOriginal == nil ? nil : (try? Data(contentsOf: processed($0.id), options: .mappedIfSafe)),
-                      showOriginal: $0.showOriginal ?? true)
+                      detectPaper: $0.detectPaper, screen: $0.screen, showOriginal: $0.showOriginal ?? true)
         }
     }
     func update(_ catalog: inout Catalog, _ edit: (inout Catalog) -> Void) throws {
@@ -87,7 +91,7 @@ struct Archive {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let record = Record(id: id, name: name.isEmpty ? "扫描件" : name,
                             folder: previous?.folder ?? "", modified: Date(),
-                            pages: pages.map { PageInfo(id: $0.id, text: $0.text, failed: $0.failed, showOriginal: $0.enhanced == nil ? nil : $0.showOriginal) })
+                            pages: pages.map { PageInfo(id: $0.id, text: $0.text, failed: $0.failed, detectPaper: $0.detectPaper, screen: $0.screen, showOriginal: $0.enhanced == nil ? nil : $0.showOriginal) })
         try update(&catalog) {
             $0.records.removeAll { $0.id == id }
             $0.records.insert(record, at: 0)

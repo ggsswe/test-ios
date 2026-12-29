@@ -132,3 +132,34 @@ print("Stroke contrast",contrast(before),contrast(afterSharp))
 precondition(contrast(afterSharp) > contrast(before))
 precondition(Document.bow([UInt8](repeating:255,count:folded.count),width,height,upper:true) == nil)
 print("Dewarp OK")
+
+import Vision
+// A small page on a dark desktop, below the old 32% minimum coverage.
+let desk = CIImage(color: CIColor(red:0.18,green:0.18,blue:0.18)).cropped(to:original.extent)
+let inset = CGRect(x:150,y:200,width:300,height:400)
+let paperPage = CIImage(color: CIColor.white).cropped(to:inset).composited(over:desk)
+let sampleSheet = software.createCGImage(paperPage, from: original.extent)!
+let cut = Document.flatten(sampleSheet)
+print("Detected page",cut.extent.width,cut.extent.height)
+precondition(abs(cut.extent.width-300)<12 && abs(cut.extent.height-400)<12)
+let plain = software.createCGImage(desk, from: desk.extent)!
+precondition(Document.flatten(plain).extent.size == desk.extent.size)
+
+var grid = rgba
+for y in 0..<height {
+    for x in 0..<width {
+        let i = (y*width+x)*4
+        let stripe = x % 4 < 2
+        let stroke = (y%32 < 5 && x%18 < 12)
+        grid[i] = stroke ? 65 : (stripe ? 195 : 250)
+        grid[i+1] = stroke ? 65 : (stripe ? 222 : 200)
+        grid[i+2] = stroke ? 65 : (stripe ? 255 : 180)
+    }
+}
+let screenPixels = renderPixels(Document.finish(sheet(grid), screen:true))
+let whiteIndex = (112*width+180)*4
+let darkIndex = (130*width+184)*4
+let whiteBand = screenPixels[whiteIndex..<(whiteIndex+120)]
+print("Screen white range and stroke",whiteBand.min()!,whiteBand.max()!,screenPixels[darkIndex])
+precondition(whiteBand.min()! > 245 && screenPixels[darkIndex] < 80)
+print("Camera processing OK")

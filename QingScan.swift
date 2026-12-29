@@ -33,6 +33,8 @@ private struct Workspace: View {
     @State private var compare = false
     @State private var photos: [PhotosPickerItem] = []
     @State private var camera = false
+    @State private var wideCamera = false
+    @State private var enlarged = false
     @State private var progress = ""
     @State private var message = ""
     @State private var confirmClear = false
@@ -115,6 +117,14 @@ private struct Workspace: View {
             }
         }
         .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
+        .fullScreenCover(isPresented: $wideCamera) {
+            WideCamera { data, screen in
+                wideCamera = false
+                if let data {
+                    Task { await ingest(1, detectPaper: true, screen: screen) { _ in data } }
+                }
+            }
+        }
         .fullScreenCover(isPresented: $camera) {
             Camera { scan, error in
                 camera = false
@@ -180,16 +190,20 @@ private struct Workspace: View {
             PhotosPicker(selection: $photos, maxSelectionCount: 20, selectionBehavior: .ordered, matching: .images) {
                 Label("相册", systemImage: "photo.on.rectangle").padding(.vertical, 8).frame(maxWidth: .infinity)
             }.buttonStyle(.bordered)
+            Button { wideCamera = true } label: {
+                Label(pages.isEmpty ? "扫描 1×" : "加页 1×", systemImage: "camera")
+                    .padding(.vertical, 8).frame(maxWidth: .infinity)
+            }.buttonStyle(.borderedProminent)
             Button {
                 guard VNDocumentCameraViewController.isSupported else { message = "当前设备不支持扫描，请从相册导入。"; return }
                 let status = AVCaptureDevice.authorizationStatus(for: .video)
                 if status == .denied || status == .restricted { message = "请在系统设置中允许清页使用相机，或从相册导入。" }
                 else { camera = true }
             } label: {
-                Label(pages.isEmpty ? "开始扫描" : "继续扫描", systemImage: "viewfinder")
+                Label("系统连扫", systemImage: "doc.on.doc")
                     .padding(.vertical, 8).frame(maxWidth: .infinity)
-            }.buttonStyle(.borderedProminent)
-        }.buttonBorderShape(.roundedRectangle(radius: 15))
+            }.buttonStyle(.bordered)
+        }.font(.subheadline).lineLimit(1).minimumScaleFactor(0.72).buttonBorderShape(.roundedRectangle(radius: 15))
     }
     @ViewBuilder private var editor: some View {
         if pages.indices.contains(selected) {
@@ -224,24 +238,11 @@ private struct Workspace: View {
                 }
             } else {
                 if page.enhanced != nil {
-                    Picker("本页预览与 PDF 效果", selection: Binding(get: { page.showOriginal }, set: { original in
-                        if let i = pages.firstIndex(where: { $0.id == page.id }) {
-                            pages[i].showOriginal = original
-                            changed()
-                        }
-                    })) {
-                        Text("原图").tag(true)
-                        Text("自动矫正 · 彩色增强").tag(false)
-                    }.pickerStyle(.segmented)
+                    modePicker(page)
                 } else {
                     Button("自动矫正与增强本页", systemImage: "wand.and.stars") { enhancePage(page) }
                 }
-                GeometryReader { g in
-                    ScrollView {
-                        Image(uiImage: UIImage(data: page.displayJPEG) ?? UIImage()).resizable().scaledToFit()
-                            .frame(width: g.size.width).frame(minHeight: g.size.height)
-                    }
-                }
+                pagePreview(page)
             }
             if !typing {
                 if missing.contains(selected) {
@@ -266,13 +267,53 @@ private struct Workspace: View {
             }
         }
     }
-    @MainActor private func enhancePage(_ page: SheetPage) {
+    private func modePicker(_ page: SheetPage) -> some View {
+        Picker("预览与图像 PDF", selection: Binding<Int>(get: {
+            page.showOriginal ? 0 : (page.screen == true ? 2 : 1)
+        }, set: { mode in
+            guard let i = pages.firstIndex(where: { $0.id == page.id }) else { return }
+            if mode != 0 && (page.screen == true) != (mode == 2) {
+                enhancePage(page, screen: mode == 2)
+            } else {
+                pages[i].showOriginal = mode == 0
+                changed()
+            }
+        })) {
+            Text("原图").tag(0)
+            Text("文档高清").tag(1)
+            Text("屏幕去纹").tag(2)
+        }.pickerStyle(.segmented)
+    }
+
+    private func pagePreview(_ page: SheetPage) -> some View {
+        GeometryReader { g in
+            let picture = Image(uiImage: UIImage(data: page.displayJPEG) ?? UIImage()).resizable().scaledToFit()
+            ZStack(alignment: .bottomTrailing) {
+                Color(uiColor: .secondarySystemGroupedBackground)
+                if enlarged {
+                    ScrollView([.horizontal, .vertical]) {
+                        picture.frame(width: g.size.width * 1.65)
+                    }.id(page.id)
+                } else {
+                    picture.padding(8).frame(width: g.size.width, height: g.size.height)
+                        .shadow(color: .black.opacity(0.1), radius: 3)
+                }
+                Button { enlarged.toggle() } label: {
+                    Image(systemName: enlarged ? "minus.magnifyingglass" : "plus.magnifyingglass")
+                        .padding(10).background(.regularMaterial, in: Circle())
+                }.padding(8).accessibilityLabel(enlarged ? "整页查看" : "查看细节")
+            }.clipShape(RoundedRectangle(cornerRadius: 12))
+        }.onChange(of: page.id) { _,_ in enlarged = false }
+    }
+
+    @MainActor private func enhancePage(_ page: SheetPage, screen: Bool? = nil) {
+        let useScreen = screen ?? page.screen ?? false
         progress = "正在增强扫描件"
         Task {
             defer { progress = "" }
             let result = await Task.detached(priority: .userInitiated) { () -> Data? in
                 guard let image = UIImage(data: page.jpeg)?.cgImage,
-                      let clean = Document.render(image, detectPaper: false) else { return nil }
+                      let clean = Document.render(image, detectPaper: page.detectPaper ?? false, screen: useScreen) else { return nil }
                 return UIImage(cgImage: clean).jpegData(compressionQuality: 0.95)
             }.value
             guard let result, let i = pages.firstIndex(where: { $0.id == page.id }) else {
@@ -280,6 +321,7 @@ private struct Workspace: View {
             }
             // A new image ID lets the archive commit both files before retiring the old pair.
             pages[i].id = UUID()
+            pages[i].screen = useScreen
             pages[i].enhanced = result
             pages[i].showOriginal = false
             changed()
@@ -290,18 +332,18 @@ private struct Workspace: View {
         selected += delta
         changed()
     }
-    @MainActor private func ingest(_ count: Int, detectPaper: Bool, load: (Int) async -> Data?) async {
+    @MainActor private func ingest(_ count: Int, detectPaper: Bool, screen: Bool = false, load: (Int) async -> Data?) async {
         var skipped = 0
         let first = pages.count
         for i in 0..<count {
             progress = "正在矫正、去皱和识别 \(i+1) / \(count)"
             guard let data = await load(i) else { skipped += 1; continue }
             let page = await Task.detached(priority: .userInitiated) {
-                autoreleasepool { Processing.read(data, detectPaper: detectPaper) }
+                autoreleasepool { Processing.read(data, detectPaper: detectPaper, screen: screen) }
             }.value
             if let page { pages.append(page); changed() } else { skipped += 1 }
         }
-        if pages.count > first { selected = first; editing = false }
+        if pages.count > first { selected = first; editing = false; enlarged = false }
         progress = ""
         if skipped > 0 { message = "\(skipped) 张图片无法读取，已跳过。请检查页序并重新导入。" }
     }

@@ -10,16 +10,58 @@ enum Document {
     static func flatten(_ source: CGImage) -> CIImage {
         let image = CIImage(cgImage: source)
         let request = VNDetectDocumentSegmentationRequest()
-        do { try VNImageRequestHandler(cgImage: source, options: [:]).perform([request]) }
-        catch { return image }
-        guard let r = request.results?.first, r.confidence >= 0.75 else { return image }
-        let corners = [r.topLeft, r.topRight, r.bottomRight, r.bottomLeft]
-        var twiceArea: CGFloat = 0
-        for i in 0..<4 {
-            let p = corners[i], q = corners[(i+1)%4]
-            twiceArea += p.x*q.y - q.x*p.y
+        let rectangles = VNDetectRectanglesRequest()
+        rectangles.minimumAspectRatio = 0.23
+        rectangles.minimumSize = 0.24
+        rectangles.minimumConfidence = 0.55
+        rectangles.maximumObservations = 8
+        rectangles.quadratureTolerance = 32
+        let handler = VNImageRequestHandler(cgImage: source, options: [:])
+        try? handler.perform([request])
+        let documents = request.results ?? []
+        try? handler.perform([rectangles])
+        return crop(image, documents: documents, rectangles: rectangles.results ?? [])
+    }
+
+    static func crop(_ image: CIImage, documents: [VNRectangleObservation], rectangles: [VNRectangleObservation]) -> CIImage {
+        // Prefer a segmented sheet. A larger rectangle may replace an inner
+        // text block only when its border actually separates paper from desk.
+        let preview = image.transformed(by: CGAffineTransform(scaleX: 320/image.extent.width, y: 320/image.extent.height))
+        var pixels = [UInt8](repeating: 0, count: 320*320*4)
+        context.render(preview, toBitmap: &pixels, rowBytes: 320*4, bounds: CGRect(x:0,y:0,width:320,height:320), format:.RGBA8, colorSpace:rgb)
+        func luma(_ p: CGPoint) -> Int? {
+            guard p.x >= 0, p.x < 1, p.y >= 0, p.y < 1 else { return nil }
+            let i = (Int(p.y*320)*320 + Int(p.x*320))*4
+            return (Int(pixels[i])+2*Int(pixels[i+1])+Int(pixels[i+2]))/4
         }
-        guard abs(twiceArea) > 0.64, r.boundingBox.width > 0.45, r.boundingBox.height > 0.45 else { return image }
+        var best: VNRectangleObservation?
+        var score = 0.0
+        for (index, candidate) in (documents + rectangles).enumerated() {
+            let doc = index < documents.count
+            let points = [candidate.topLeft,candidate.topRight,candidate.bottomRight,candidate.bottomLeft]
+            let center = CGPoint(x:candidate.boundingBox.midX,y:candidate.boundingBox.midY)
+            var area: CGFloat = 0
+            var edges = 0
+            for i in 0..<4 {
+                let p = points[i], q = points[(i+1)%4]
+                area += p.x*q.y - q.x*p.y
+                var hits = 0
+                for n in 1...9 {
+                    let t = CGFloat(n)/10
+                    let x = p.x + (q.x-p.x)*t, y = p.y + (q.y-p.y)*t
+                    let dx = (center.x-x)*0.055, dy = (center.y-y)*0.055
+                    if let inner = luma(CGPoint(x:x+dx,y:y+dy)), let outer = luma(CGPoint(x:x-dx,y:y-dy)),
+                       inner > 105, abs(inner-outer) >= 15 { hits += 1 }
+                }
+                if hits >= 5 { edges += 1 }
+            }
+            let coverage = Double(abs(area))/2
+            guard coverage >= 0.12, candidate.boundingBox.width > 0.22, candidate.boundingBox.height > 0.22 else { continue }
+            guard (doc && candidate.confidence >= 0.6 && coverage >= 0.23) || edges >= 3 else { continue }
+            let rank = coverage + Double(edges)*0.08 + (doc ? 0.12 : 0)
+            if rank > score { score = rank; best = candidate }
+        }
+        guard let r = best else { return image }
         func point(_ p: CGPoint) -> CIVector {
             CIVector(x: p.x * image.extent.width, y: p.y * image.extent.height)
         }
@@ -218,9 +260,32 @@ enum Document {
         return sharpenText(adjusted)
     }
 
-    static func render(_ source: CGImage, detectPaper: Bool) -> CGImage? {
+    // Suppress panel subpixels before boosting text. Use a larger radius
+    // for high-resolution photos; remove chroma only in explicit screen mode.
+    static func prepareScreen(_ image: CIImage) -> CIImage {
+        let rect = image.extent
+        let sigma = max(0.85, min(2.1, max(rect.width, rect.height) / 1700))
+        return image.clampedToExtent()
+            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0.0])
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: sigma])
+            .cropped(to: rect)
+    }
+
+    static func finish(_ page: CIImage, screen: Bool) -> CIImage {
+        let input = screen ? prepareScreen(page) : page
+        let clean = enhance(dewarp(straighten(input)))
+        // White point around 0.90 (paper) or 0.80 (screen) with continuous
+        // midtones, preserving antialiasing and colored ink in paper mode.
+        let contrast = screen ? 1.55 : 1.15
+        let brightness = screen ? 0.035 : 0.025
+        return clean.applyingFilter("CIColorControls", parameters: [
+            kCIInputContrastKey: contrast, kCIInputBrightnessKey: brightness
+        ]).cropped(to: clean.extent)
+    }
+
+    static func render(_ source: CGImage, detectPaper: Bool, screen: Bool = false) -> CGImage? {
         let page = detectPaper ? flatten(source) : CIImage(cgImage: source)
-        let result = enhance(dewarp(straighten(page)))
+        let result = finish(page, screen: screen)
         guard !result.extent.isEmpty else { return nil }
         return context.createCGImage(result, from: result.extent.integral, format: .RGBA8, colorSpace: rgb)
     }

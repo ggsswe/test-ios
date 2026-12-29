@@ -6,7 +6,7 @@ import CoreText
 
 
 enum Processing {
-    static func read(_ data: Data, detectPaper: Bool) -> SheetPage? {
+    static func read(_ data: Data, detectPaper: Bool, screen: Bool = false) -> SheetPage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -15,7 +15,7 @@ enum Processing {
         guard let src = CGImageSourceCreateWithData(data as CFData, nil),
               let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary),
               let jpeg = UIImage(cgImage: cg).jpegData(compressionQuality: 0.95) else { return nil }
-        let clean = Document.render(cg, detectPaper: detectPaper)
+        let clean = Document.render(cg, detectPaper: detectPaper, screen: screen)
         let enhanced = clean.flatMap { UIImage(cgImage: $0).jpegData(compressionQuality: 0.95) }
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
@@ -24,9 +24,9 @@ enum Processing {
         do {
             try VNImageRequestHandler(cgImage: clean ?? cg, options: [:]).perform([request])
             let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-            return SheetPage(jpeg: jpeg, text: lines.joined(separator: "\n"), failed: false, enhanced: enhanced)
+            return SheetPage(jpeg: jpeg, text: lines.joined(separator: "\n"), failed: false, enhanced: enhanced, detectPaper: detectPaper, screen: screen)
         } catch {
-            return SheetPage(jpeg: jpeg, text: "", failed: true, enhanced: enhanced)
+            return SheetPage(jpeg: jpeg, text: "", failed: true, enhanced: enhanced, detectPaper: detectPaper, screen: screen)
         }
     }
 
