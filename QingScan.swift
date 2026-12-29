@@ -30,6 +30,7 @@ private struct Workspace: View {
     @State private var pages: [SheetPage] = []
     @State private var selected = 0
     @State private var editing = false
+    @State private var compare = false
     @State private var photos: [PhotosPickerItem] = []
     @State private var camera = false
     @State private var progress = ""
@@ -65,6 +66,7 @@ private struct Workspace: View {
                         Button("新建") { if persist() { reset() } }
                         Menu {
                             Button("Word · 可编辑文字", systemImage: "doc.text") { export("docx") }
+                            Button("PDF · 编辑后文字") { export("textpdf") }
                             Button("PDF · 当前图像", systemImage: "doc.richtext") { export("pdf") }
                             Button("纯文本 · TXT", systemImage: "text.alignleft") { export("txt") }
                             Button("复制全部文字", systemImage: "doc.on.doc") {
@@ -195,12 +197,31 @@ private struct Workspace: View {
             TextField("文件名称", text: Binding(get: { title }, set: { title = $0; changed() })).focused($typing).submitLabel(.done).font(.headline)
             Picker("查看方式", selection: $editing) {
                 Text("扫描图像").tag(false)
-                Text("识别文字").tag(true)
+                Text("编辑文字").tag(true)
             }.pickerStyle(.segmented)
             if editing {
+                HStack {
+                    Button(compare ? "收起对照" : "对照扫描件", systemImage: compare ? "chevron.up" : "doc.text.magnifyingglass") {
+                        compare.toggle()
+                    }
+                    Spacer()
+                    Text("\(page.text.count) 字").foregroundStyle(.secondary)
+                }.font(.subheadline)
+                if compare {
+                    GeometryReader { area in
+                        ScrollView([.horizontal, .vertical]) {
+                            Image(uiImage: UIImage(data: page.displayJPEG) ?? UIImage())
+                                .resizable().scaledToFit().frame(width: area.size.width * 1.25)
+                        }.id(page.id)
+                    }.frame(maxHeight: typing ? 96 : 155)
+                }
                 TextEditor(text: Binding(get: { pages.first { $0.id == page.id }?.text ?? "" }, set: { text in
                     if let i = pages.firstIndex(where: { $0.id == page.id }) { pages[i].text = text; changed() }
-                })).id(page.id).focused($typing).padding(6).background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 12))
+                })).id(page.id).focused($typing).autocorrectionDisabled().padding(6).background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 12))
+                if !typing {
+                    Text("修改自动保存，可导出 Word、TXT 或文字版 PDF。扫描图像保持原样。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             } else {
                 if page.enhanced != nil {
                     Picker("本页预览与 PDF 效果", selection: Binding(get: { page.showOriginal }, set: { original in
@@ -224,7 +245,7 @@ private struct Workspace: View {
             }
             if !typing {
                 if missing.contains(selected) {
-                    Text(page.failed ? "识别失败，可手动输入或重新扫描" : "本页没有文字，可切换到识别文字补录").foregroundStyle(.orange).font(.footnote)
+                    Text(page.failed ? "识别失败，可手动输入或重新扫描" : "本页没有文字，可切换到编辑文字补录").foregroundStyle(.orange).font(.footnote)
                 }
                 HStack {
                     Button("上一页", systemImage: "chevron.left") { selected -= 1 }.disabled(selected == 0)
@@ -233,6 +254,7 @@ private struct Workspace: View {
                     Spacer()
                     Button("下一页", systemImage: "chevron.right") { selected += 1 }.disabled(selected+1 == pages.count)
                     Menu {
+                        Button("重新矫正与去皱", systemImage: "wand.and.stars") { enhancePage(page) }
                         Button("前移一页") { move(-1) }.disabled(selected == 0)
                         Button("后移一页") { move(1) }.disabled(selected+1 == pages.count)
                         Button("删除本页", role: .destructive) {
@@ -256,6 +278,8 @@ private struct Workspace: View {
             guard let result, let i = pages.firstIndex(where: { $0.id == page.id }) else {
                 message = "未能增强，已保留原图。"; return
             }
+            // A new image ID lets the archive commit both files before retiring the old pair.
+            pages[i].id = UUID()
             pages[i].enhanced = result
             pages[i].showOriginal = false
             changed()
@@ -270,7 +294,7 @@ private struct Workspace: View {
         var skipped = 0
         let first = pages.count
         for i in 0..<count {
-            progress = "正在矫正和识别 \(i+1) / \(count)"
+            progress = "正在矫正、去皱和识别 \(i+1) / \(count)"
             guard let data = await load(i) else { skipped += 1; continue }
             let page = await Task.detached(priority: .userInitiated) {
                 autoreleasepool { Processing.read(data, detectPaper: detectPaper) }
@@ -292,7 +316,7 @@ private struct Workspace: View {
         let name = Archive.uniqueName(title, used: &used)
         let snapshot = pages
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let url = dir.appendingPathComponent(name).appendingPathExtension(ext)
+        let url = dir.appendingPathComponent(name).appendingPathExtension(ext == "textpdf" ? "pdf" : ext)
         progress = "正在生成文件"
         Task {
             defer { progress = "" }
@@ -302,6 +326,7 @@ private struct Workspace: View {
                     let lines = snapshot.map(\.text)
                     switch ext {
                     case "pdf": try Processing.pdf(snapshot, to: url)
+                    case "textpdf": try Processing.textPDF(lines, to: url)
                     case "docx": try Word.make(lines).write(to: url)
                     default: try lines.joined(separator: "\n\n").write(to: url, atomically: true, encoding: .utf8)
                     }

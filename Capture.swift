@@ -2,6 +2,7 @@ import SwiftUI
 import VisionKit
 import Vision
 import ImageIO
+import CoreText
 
 
 enum Processing {
@@ -27,6 +28,41 @@ enum Processing {
         } catch {
             return SheetPage(jpeg: jpeg, text: "", failed: true, enhanced: enhanced)
         }
+    }
+
+    // A distinct, selectable text export. Never paint corrected text over the scan.
+    static func textPDF(_ pages: [String], to url: URL) throws {
+        let box = CGRect(x: 0, y: 0, width: 595, height: 842)
+        let path = CGPath(rect: box.insetBy(dx: 48, dy: 56), transform: nil)
+        var incomplete = false
+        try UIGraphicsPDFRenderer(bounds: box).writePDF(to: url) { renderer in
+            let style = NSMutableParagraphStyle()
+            style.lineSpacing = 5
+            style.lineBreakMode = .byCharWrapping
+            for text in pages {
+                let body = NSAttributedString(string: text, attributes: [
+                    .font: UIFont.systemFont(ofSize: 13.5), .foregroundColor: UIColor.black,
+                    .paragraphStyle: style
+                ])
+                let setter = CTFramesetterCreateWithAttributedString(body)
+                var start = 0
+                while start < body.length {
+                    let frame = CTFramesetterCreateFrame(setter, CFRange(location: start, length: 0), path, nil)
+                    let count = CTFrameGetVisibleStringRange(frame).length
+                    guard count > 0 else { incomplete = true; return }
+                    renderer.beginPage()
+                    let cg = renderer.cgContext
+                    cg.saveGState()
+                    cg.textMatrix = .identity
+                    cg.translateBy(x: 0, y: box.height)
+                    cg.scaleBy(x: 1, y: -1)
+                    CTFrameDraw(frame, cg)
+                    cg.restoreGState()
+                    start += count
+                }
+            }
+        }
+        if incomplete { throw CocoaError(.fileWriteUnknown) }
     }
 
     static func pdf(_ pages: [SheetPage], to url: URL) throws {

@@ -83,3 +83,45 @@ let error = Document.tilt(renderPixels(straight), Int(size.width), Int(size.heig
 print("Residual tilt",error)
 precondition(abs(error) < 0.3)
 print("Document OK")
+
+// Repeated bowed strokes over a narrow shadow. Use a separate soft edge for sharpening.
+var folded = [UInt8](repeating: 255, count: width*height*4)
+for x in 0..<width {
+    let u = 2*Double(x)/Double(width)-1
+    let shift = Int((20*u*u).rounded())
+    let light = 240 - max(0, 78 - 4*abs(x-300))
+    for y in 0..<height {
+        let row = y-shift
+        let line = row > 70 && row < 735 && row % 31 < 4 && x % 12 < 9
+        let value = UInt8(line ? 36 : light)
+        let i = (y*width+x)*4
+        for c in 0..<3 { folded[i+c] = value }
+    }
+}
+func sheet(_ data: [UInt8]) -> CIImage {
+    CIImage(bitmapData: Data(data), bytesPerRow: width*4, size: CGSize(width: width,height: height), format:.RGBA8, colorSpace:Document.rgb)
+}
+let bent = sheet(folded)
+let bow = Document.bow(folded,width,height,upper:false)!
+let fixed = renderPixels(Document.dewarp(bent))
+let residual = Document.bow(fixed,width,height,upper:false)!
+print("Bend pixels",bow*800,residual*800)
+precondition(abs(bow*800-20) <= 1 && abs(residual*800) < 2)
+let crease = (50*width+300)*4
+let restoredPaper = renderPixels(Document.enhance(bent))
+print("Fold brightness",folded[crease],restoredPaper[crease])
+precondition(Int(restoredPaper[crease]) > Int(folded[crease])+45)
+let soft = bent.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey:1.5]).cropped(to:bent.extent)
+let before = renderPixels(soft), afterSharp = renderPixels(Document.sharpenText(soft))
+func contrast(_ data: [UInt8]) -> Int {
+    var peak = 0
+    for y in 160..<200 {
+        let i = (y*width+184)*4
+        peak = max(peak,abs(Int(data[i])-Int(data[i+width*4])))
+    }
+    return peak
+}
+print("Stroke contrast",contrast(before),contrast(afterSharp))
+precondition(contrast(afterSharp) > contrast(before))
+precondition(Document.bow([UInt8](repeating:255,count:folded.count),width,height,upper:true) == nil)
+print("Dewarp OK")

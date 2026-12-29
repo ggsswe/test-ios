@@ -82,6 +82,111 @@ enum Document {
         return rotated.composited(over: CIImage(color: CIColor.white)).cropped(to: rotated.extent.integral)
     }
 
+    // Fit a shallow bow to repeated stroke edges, independently above and
+    // below the centre. Opposite signs allow barrel-like line distortion.
+    static func bow(_ pixels: [UInt8], _ w: Int, _ h: Int, upper: Bool) -> Double? {
+        guard min(w,h) >= 180 else { return nil }
+        let low = upper ? h/2 : h/10
+        let high = upper ? h-h/10 : h/2
+        var edges = [(Int,Double)]()
+        var cells = Set<Int>()
+        for y in low..<high {
+            for x in stride(from: w/10, to: w-w/10, by: 2) {
+                let i = (y*w+x)*4+1
+                if Int(pixels[i])-Int(pixels[i+4*w]) > 30 {
+                    let u = 2*Double(x)/Double(w)-1
+                    edges.append((y,u*u))
+                    cells.insert((y-low)*5/(high-low)*5 + x*5/w)
+                }
+            }
+        }
+        guard edges.count > w/2, cells.count >= 13 else { return nil }
+        let limit = min(32,h/20)
+        func score(_ amplitude: Double) -> Double {
+            var bins = [Int](repeating: 0, count: h)
+            for (y,q) in edges {
+                bins[y-Int((q*amplitude).rounded())] += 1
+            }
+            return bins.reduce(0.0) { $0 + Double($1*$1) }
+        }
+        let base = score(0)
+        var best = base, value = 0
+        for a in -limit...limit {
+            let s = score(Double(a))
+            if s > best { best = s; value = a }
+        }
+        guard abs(value) < limit else { return nil }
+        return best > base*1.12 && abs(value) >= 3 ? Double(value)/Double(h) : 0
+    }
+
+    static func dewarp(_ image: CIImage) -> CIImage {
+        let rect = image.extent.integral
+        let scale = min(1, 800/max(rect.width,rect.height))
+        let normalized = image.transformed(by: CGAffineTransform(translationX: -rect.minX,y: -rect.minY))
+        let preview = normalized.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, "inputAspectRatio": 1])
+        let w = Int(rect.width * scale), h = Int(rect.height * scale)
+        guard min(w,h) >= 180 else { return image }
+        var small = [UInt8](repeating: 0, count: w*h*4)
+        context.render(preview, toBitmap: &small, rowBytes: w*4, bounds: CGRect(x:0,y:0,width:w,height:h), format:.RGBA8, colorSpace:rgb)
+        guard let a = bow(small,w,h,upper:false), let b = bow(small,w,h,upper:true),
+              a != 0 || b != 0 else { return image }
+        let width = Int(rect.width), height = Int(rect.height)
+        var src = [UInt8](repeating: 0, count: width*height*4)
+        context.render(image, toBitmap: &src, rowBytes: width*4, bounds: rect, format:.RGBA8, colorSpace:rgb)
+        var dst = Data(count: src.count)
+        let curve = (0..<width).map { x -> Double in
+            let u = 2*Double(x)/Double(width)-1
+            return u*u*Double(height)
+        }
+        // Fade displacement at page boundaries to retain all marginalia.
+        dst.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+            let output = buffer.bindMemory(to: UInt8.self)
+            for y in 0..<height {
+                let v = Double(y)/Double(height-1)
+                let t = min(1,max(0,(v-0.3)/0.4))
+                let offset = (a+(b-a)*t)*min(1,min(v,1-v)*12)
+                for x in 0..<width {
+                    let row = min(Double(height-1), max(0,Double(y)+offset*curve[x]))
+                    let lo = Int(row), hi = min(height-1,lo+1)
+                    let f = Int((row-Double(lo))*256)
+                    let i = (y*width+x)*4, j = (lo*width+x)*4, k = (hi*width+x)*4
+                    for c in 0..<4 {
+                        output[i+c] = UInt8((Int(src[j+c])*(256-f)+Int(src[k+c])*f+128)>>8)
+                    }
+                }
+            }
+        }
+        return CIImage(bitmapData: dst, bytesPerRow: width*4, size: rect.size, format:.RGBA8, colorSpace:rgb)
+    }
+
+    // A finer closing follows fold shadows while bridging narrow strokes.
+    static func suppressFolds(_ image: CIImage) -> CIImage {
+        let rect = image.extent
+        let scale = min(1, 1150/max(rect.width,rect.height))
+        let fine = image.clampedToExtent().transformed(by: CGAffineTransform(scaleX:scale,y:scale))
+            .applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: 3.0])
+            .applyingFilter("CIMorphologyMinimum", parameters: [kCIInputRadiusKey: 3.0])
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 2.0])
+            .transformed(by: CGAffineTransform(scaleX:1/scale,y:1/scale))
+            .cropped(to: rect)
+            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0.0])
+            .applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x:0.74,y:0.74,z:0.74,w:1)])
+        return fine.applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey:image]).cropped(to:rect)
+    }
+
+    static func sharpenText(_ image: CIImage) -> CIImage {
+        let rect = image.extent
+        let edges = image.clampedToExtent()
+            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0.0])
+            .applyingFilter("CIEdges", parameters: [kCIInputIntensityKey: 2.8])
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 0.8])
+            .cropped(to:rect)
+        let sharp = image.clampedToExtent()
+            .applyingFilter("CIUnsharpMask", parameters: [kCIInputRadiusKey: 1.35, kCIInputIntensityKey: 0.85])
+            .cropped(to:rect)
+        return sharp.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey:image, kCIInputMaskImageKey:edges]).cropped(to:rect)
+    }
+
     static func enhance(_ image: CIImage) -> CIImage {
         // Estimate local paper color at low resolution. A maximum filter
         // closes narrow ink strokes before smoothing the illumination field.
@@ -94,16 +199,15 @@ enum Document {
             .cropped(to: rect)
             .applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x: 0.55,y: 0.55,z: 0.55,w: 1)])
         // Divide blend = background / foreground. Keep chroma for red seals.
-        return paper.applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey: image])
+        let balanced = paper.applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey: image])
+        return sharpenText(suppressFolds(balanced)
             .applyingFilter("CIColorControls", parameters: [kCIInputContrastKey: 1.32, kCIInputBrightnessKey: -0.09, kCIInputSaturationKey: 1.06])
-            .clampedToExtent()
-            .applyingFilter("CISharpenLuminance", parameters: [kCIInputSharpnessKey: 0.42])
-            .cropped(to: rect)
+            .cropped(to: rect))
     }
 
     static func render(_ source: CGImage, detectPaper: Bool) -> CGImage? {
         let page = detectPaper ? flatten(source) : CIImage(cgImage: source)
-        let result = enhance(straighten(page))
+        let result = enhance(dewarp(straighten(page)))
         return context.createCGImage(result, from: result.extent.integral, format: .RGBA8, colorSpace: rgb)
     }
 }

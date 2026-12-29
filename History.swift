@@ -123,6 +123,7 @@ struct History: View {
             moveMenu(ids).disabled(ids.isEmpty)
             Spacer()
             Menu {
+                Button("PDF · 编辑后文字") { share("textpdf") }
                 Button("PDF 当前图像") { share("pdf") }
                 Button("Word 文字") { share("docx") }
                 Button("TXT 文本") { share("txt") }
@@ -185,10 +186,11 @@ struct History: View {
                     return try list.map { record -> URL in
                         try autoreleasepool {
                             let name = Archive.uniqueName(record.name, used: &used)
-                            let url = dir.appendingPathComponent(name).appendingPathExtension(ext)
+                            let url = dir.appendingPathComponent(name).appendingPathExtension(ext == "textpdf" ? "pdf" : ext)
                             let lines = record.pages.map(\.text)
                             switch ext {
                             case "pdf": try Processing.pdf(source.load(record), to: url)
+                            case "textpdf": try Processing.textPDF(lines, to: url)
                             case "docx": try Word.make(lines).write(to: url)
                             default: try lines.joined(separator: "\n\n").write(to: url, atomically: true, encoding: .utf8)
                             }
