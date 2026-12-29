@@ -1,0 +1,14 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")/.."
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+xcrun swiftc Word.swift Tests/main.swift -o "$d/test"
+"$d/test" "$d/check.docx"
+unzip -t "$d/check.docx"
+unzip -p "$d/check.docx" word/document.xml > "$d/body.xml"
+xmllint --noout "$d/body.xml"
+grep -q '清页 &amp; &lt;测试&gt;' "$d/body.xml"
+grep -q 'w:pageBreakBefore' "$d/body.xml"
+grep -q '第二页 English' "$d/body.xml"
+echo 'DOCX OK'
