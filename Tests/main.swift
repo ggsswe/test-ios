@@ -1,4 +1,5 @@
 import Foundation
+setbuf(stdout, nil)
 let sample = Word.make(["清页 & <测试>\n  00123", "第二页 English 📝"])
 try sample.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
 
@@ -73,7 +74,9 @@ func renderPixels(_ image: CIImage) -> [UInt8] {
     software.render(image, toBitmap: &data, rowBytes: Int(rect.width)*4, bounds: rect, format: .RGBA8, colorSpace: Document.rgb)
     return data
 }
+print("Rendering enhanced page")
 let clean = renderPixels(Document.enhance(original))
+print("Enhanced bytes",clean.count)
 let red = (98*width+300)*4, ink = (321*width+300)*4
 print("Paper, red, green, ink:", clean[200], clean[red], clean[red+1], clean[ink])
 precondition(clean[200] > 245 && clean[red] > 155 && clean[red+1] < 80 && clean[ink] < 70)
@@ -101,9 +104,12 @@ for x in 0..<width {
 func sheet(_ data: [UInt8]) -> CIImage {
     CIImage(bitmapData: Data(data), bytesPerRow: width*4, size: CGSize(width: width,height: height), format:.RGBA8, colorSpace:Document.rgb)
 }
+print("Fold generated", folded.count)
 let bent = sheet(folded)
 let bow = Document.bow(folded,width,height,upper:false)!
+print("Fitted bend",bow)
 let fixed = renderPixels(Document.dewarp(bent))
+print("Rendered bytes",fixed.count)
 let residual = Document.bow(fixed,width,height,upper:false)!
 print("Bend pixels",bow*800,residual*800)
 precondition(abs(bow*800-20) <= 1 && abs(residual*800) < 2)
