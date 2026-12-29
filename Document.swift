@@ -185,7 +185,7 @@ enum Document {
             .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0.0])
             .applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x:0.74,y:0.74,z:0.74,w:1)])
         let result = fine.applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey:image]).cropped(to:rect)
-        return result.extent.isEmpty ? image : result
+        return result.extent.isEmpty || result.extent.isNull ? image : result
     }
 
     static func sharpenText(_ image: CIImage) -> CIImage {
@@ -195,7 +195,7 @@ enum Document {
             .applyingFilter("CIUnsharpMask", parameters: [kCIInputRadiusKey: 1.35, kCIInputIntensityKey: 0.65])
             .cropped(to: rect)
         let result = detail.applyingFilter("CISharpenLuminance", parameters: [kCIInputSharpnessKey: 0.38]).cropped(to: rect)
-        return result.extent.isEmpty ? image : result
+        return result.extent.isEmpty || result.extent.isNull ? image : result
     }
 
     static func enhance(_ image: CIImage) -> CIImage {
@@ -210,10 +210,12 @@ enum Document {
             .cropped(to: rect)
             .applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x: 0.55,y: 0.55,z: 0.55,w: 1)])
         // Divide blend = background / foreground. Keep chroma for red seals.
-        let balanced = paper.applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey: image])
-        return sharpenText(suppressFolds(balanced)
+        let balanced = paper.applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey: image]).cropped(to:rect)
+        let corrected = suppressFolds(balanced).cropped(to:rect)
+        let adjusted = (corrected.extent.isEmpty ? balanced : corrected)
             .applyingFilter("CIColorControls", parameters: [kCIInputContrastKey: 1.32, kCIInputBrightnessKey: -0.09, kCIInputSaturationKey: 1.06])
-            .cropped(to: rect))
+            .cropped(to: rect)
+        return sharpenText(adjusted)
     }
 
     static func render(_ source: CGImage, detectPaper: Bool) -> CGImage? {
