@@ -1,14 +1,13 @@
 name: QingScan iPhone
 on:
   push:
-    paths:
-      - '**.swift'
-      - 'QingScan.xcodeproj/**'
-      - 'Tests/**'
-      - '.github/workflows/ios.yml'
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: macos-15
