@@ -140,23 +140,36 @@ enum Document {
         }
         // Fade displacement at page boundaries to retain all marginalia.
         dst.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
-            let output = buffer.bindMemory(to: UInt8.self)
-            for y in 0..<height {
-                let v = Double(y)/Double(height-1)
-                let t = min(1,max(0,(v-0.3)/0.4))
-                let offset = (a+(b-a)*t)*min(1,min(v,1-v)*12)
-                for x in 0..<width {
-                    let row = min(Double(height-1), max(0,Double(y)+offset*curve[x]))
-                    let lo = Int(row), hi = min(height-1,lo+1)
-                    let f = Int((row-Double(lo))*256)
-                    let i = (y*width+x)*4, j = (lo*width+x)*4, k = (hi*width+x)*4
-                    for c in 0..<4 {
-                        output[i+c] = UInt8((Int(src[j+c])*(256-f)+Int(src[k+c])*f+128)>>8)
-                    }
+            sampleRows(src, into: buffer.bindMemory(to: UInt8.self), curve: curve, lower: a, upper: b)
+        }
+        return CIImage(bitmapData: dst, bytesPerRow: width*4, size: rect.size, format:.RGBA8, colorSpace:rgb)
+    }
+
+    static func sampleRows(_ src: [UInt8], into output: UnsafeMutableBufferPointer<UInt8>,
+                           curve: [Double], lower: Double, upper: Double) {
+        let width = curve.count
+        let height = src.count / (4 * width)
+        for y in 0..<height {
+            let v = Double(y) / Double(height-1)
+            let t: Double = min(1.0, max(0.0, (v-0.3)/0.4))
+            let fade: Double = min(1.0, min(v, 1.0-v)*12.0)
+            let offset = (lower + (upper-lower)*t) * fade
+            for x in 0..<width {
+                let sourceY = Double(y) + offset * curve[x]
+                let row = min(Double(height-1), max(0.0, sourceY))
+                let lo = Int(row)
+                let hi = min(height-1, lo+1)
+                let f = Int((row-Double(lo))*256.0)
+                let i = (y*width+x)*4
+                let j = (lo*width+x)*4
+                let k = (hi*width+x)*4
+                for c in 0..<4 {
+                    let first = Int(src[j+c]) * (256-f)
+                    let second = Int(src[k+c]) * f
+                    output[i+c] = UInt8((first + second + 128) / 256)
                 }
             }
         }
-        return CIImage(bitmapData: dst, bytesPerRow: width*4, size: rect.size, format:.RGBA8, colorSpace:rgb)
     }
 
     // A finer closing follows fold shadows while bridging narrow strokes.
